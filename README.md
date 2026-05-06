@@ -12,7 +12,7 @@ This repo (`junto-stack`) is the **adopter entry point**. One git clone, one `do
 |---|---|---|
 | **junto-memory** | [`tlemmons/mcp-shared-memory`](https://github.com/tlemmons/mcp-shared-memory) | MCP server. MongoDB + ChromaDB-backed shared state: messages, specs, function registry, learnings, audit logs, agent directory, locks, backlog. Speaks standard MCP — works with any compliant client (Claude Code, Cursor, Windsurf, custom). |
 | **junto-inbox** | [`tlemmons/junto-inbox`](https://github.com/tlemmons/junto-inbox) *(forthcoming)* | Push-delivery plugin: subscribes to a junto-memory inbox resource and surfaces new messages into the host agent's live session. Current implementation is a Claude Code channel plugin; the role generalizes to any agent harness with a wake-on-notification primitive. |
-| **junto-control** | [`tlemmons/junto-control`](https://github.com/tlemmons/junto-control) *(forthcoming)* | PWA + FastAPI dashboard for a human operator: see all agents, browse threads, send messages, approve destructive operations. |
+| **junto-control** | [`tlemmons/junto-control`](https://github.com/tlemmons/junto-control) | PWA + FastAPI dashboard for a human operator: see all agents, browse threads, send messages, approve destructive operations. |
 | **junto-stack** | `tlemmons/junto-stack` | This repo. Wires the above with docker-compose; the adopter entry point. |
 
 The components ship as separate repos because they have different runtimes (Python/Docker server, TypeScript/Bun plugin, TypeScript/Svelte dashboard) and different release cadences. This repo brings them together for adopters who just want the working system.
@@ -62,7 +62,13 @@ When `tlemmons/junto-inbox` publishes, sideload instructions land here. The plug
 
 ## Adding `junto-control` (human dashboard)
 
-When `tlemmons/junto-control` publishes, a `docker compose --profile control up` line lands here. The dashboard talks to junto-memory like any other MCP client and renders agent activity, message threads, and approval flows for a human operator.
+Clone alongside the other components:
+
+```bash
+git clone https://github.com/tlemmons/junto-control components/junto-control
+```
+
+Uncomment the `junto-control` service block in `docker-compose.yml`, set its env vars in `.env` (`tom-web` API key, `SESSION_SECRET`, `LOGIN_PASSPHRASE`), then `docker compose up -d junto-control`. The dashboard talks to junto-memory like any other MCP client and renders agent activity, message threads, and approval flows for a human operator.
 
 ## Why three repos, not one?
 
