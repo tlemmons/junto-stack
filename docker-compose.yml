@@ -1,0 +1,102 @@
+# Junto stack — docker-compose
+#
+# Brings up MongoDB + ChromaDB + the junto-memory MCP server.
+#
+# Expects the junto-memory source as a sibling clone:
+#   junto-stack/
+#   junto-stack/components/junto-memory/   <-- git clone of tlemmons/mcp-shared-memory
+#
+# See README for the full quickstart.
+
+services:
+  chromadb:
+    # Pinned via the upstream junto-memory repo's docker-compose.yml.
+    # Chroma 1.x is required (0.6.x breaks the SQLite schema). Match the
+    # tag the upstream pins; bump in lockstep when upstream bumps.
+    image: chromadb/chroma:1.2.4
+    container_name: junto-chromadb
+    volumes:
+      - chroma-data:/data
+    ports:
+      - "${CHROMA_PORT:-8001}:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/localhost/8000'"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  mongodb:
+    image: mongo:7.0
+    container_name: junto-mongodb
+    volumes:
+      - mongo-data:/data/db
+    ports:
+      - "${MONGO_PORT:-27019}:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER:-junto}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:-changeme}
+      MONGO_INITDB_DATABASE: ${MONGO_DB:-junto}
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  junto-memory:
+    # Built from the sibling clone of tlemmons/mcp-shared-memory.
+    # See README for the clone command.
+    build:
+      context: ./components/junto-memory
+      dockerfile: Dockerfile
+    container_name: junto-memory
+    depends_on:
+      chromadb:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      - CHROMA_HOST=chromadb
+      - CHROMA_PORT=8000
+      - MONGO_HOST=mongodb
+      - MONGO_PORT=27017
+    ports:
+      - "${MEMORY_PORT:-8080}:8080"
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+  # ----------------------------------------------------------------------
+  # Forthcoming services — uncomment and clone the relevant component repo
+  # when published. junto-inbox is a CC channel plugin (no docker service);
+  # see README for sideload instructions when its repo lands.
+  # ----------------------------------------------------------------------
+
+  # junto-control:
+  #   build:
+  #     context: ./components/junto-control
+  #     dockerfile: Dockerfile
+  #   container_name: junto-control
+  #   depends_on:
+  #     junto-memory:
+  #       condition: service_healthy
+  #   env_file: .env
+  #   ports:
+  #     - "${CONTROL_PORT:-3000}:3000"
+  #   restart: unless-stopped
+
+volumes:
+  chroma-data:
+  mongo-data:

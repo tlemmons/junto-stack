@@ -1,0 +1,12 @@
+.env
+.env.local
+*.log
+.DS_Store
+__pycache__/
+node_modules/
+
+# Component clones — each component lives in its own repo.
+# Remove these lines if you want to vendor a component into the stack repo.
+components/junto-memory/
+components/junto-inbox/
+components/junto-control/
