@@ -1,24 +1,26 @@
-# Junto stack — docker-compose
+# Junto stack — turnkey docker-compose
 #
-# Brings up MongoDB + ChromaDB + the junto-memory MCP server.
+# Brings up MongoDB (single-node replica set) + ChromaDB + the junto-memory
+# MCP server, fully self-bootstrapping: `docker compose up -d` is all it takes.
+# No manual keyfile generation, no manual rs.initiate() — the mongo-keyfile and
+# mongo-rs-init one-shot services handle both, idempotently.
 #
 # Expects the junto-memory source as a sibling clone:
 #   junto-stack/
-#   junto-stack/components/junto-memory/   <-- git clone of tlemmons/mcp-shared-memory
+#   junto-stack/components/junto-memory/   <-- git clone of tlemmons/junto-memory
 #
-# See README for the full quickstart.
+# See README for the full quickstart (built to be handed to an AI agent).
 
 services:
   chromadb:
-    # Pinned via the upstream junto-memory repo's docker-compose.yml.
-    # Chroma 1.x is required (0.6.x breaks the SQLite schema). Match the
-    # tag the upstream pins; bump in lockstep when upstream bumps.
+    # Chroma 1.x is required (0.6.x breaks the SQLite schema). Match the tag the
+    # upstream junto-memory repo pins; bump in lockstep when it bumps.
     image: chromadb/chroma:1.2.4
     container_name: junto-chromadb
     volumes:
       - chroma-data:/data
     ports:
-      - "${CHROMA_PORT:-8001}:8000"
+      - "127.0.0.1:${CHROMA_PORT:-8001}:8000"
     healthcheck:
       test: ["CMD-SHELL", "bash -c '</dev/tcp/localhost/8000'"]
       interval: 15s
@@ -27,28 +29,89 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  # One-shot: generate the Mongo internal-auth keyfile into a shared volume if
+  # it isn't there yet. Required because Mongo demands a keyfile whenever auth
+  # (MONGO_INITDB_ROOT_*) and a replica set (--replSet) are both enabled.
+  mongo-keyfile:
+    image: mongo:7.0
+    container_name: junto-mongo-keyfile
+    entrypoint: ["bash", "-c"]
+    command:
+      - |
+        set -e
+        if [ ! -s /keyfile/mongo-keyfile ]; then
+          openssl rand -base64 756 > /keyfile/mongo-keyfile
+          echo "generated new mongo keyfile"
+        else
+          echo "mongo keyfile already present"
+        fi
+        chmod 400 /keyfile/mongo-keyfile
+        chown 999:999 /keyfile/mongo-keyfile
+    volumes:
+      - mongo-keyfile:/keyfile
+    restart: "no"
+
   mongodb:
     image: mongo:7.0
     container_name: junto-mongodb
+    depends_on:
+      mongo-keyfile:
+        condition: service_completed_successfully
+    # --replSet gives us the transactions + change streams the server requires;
+    # --keyFile is the internal-auth mechanism that lets auth + replSet coexist.
+    command: ["mongod", "--replSet", "rs0", "--keyFile", "/keyfile/mongo-keyfile", "--bind_ip_all", "--auth"]
     volumes:
       - mongo-data:/data/db
+      - mongo-keyfile:/keyfile:ro
     ports:
-      - "${MONGO_PORT:-27019}:27017"
+      # host-side debugging only (mongosh via localhost:27019 --directConnection)
+      - "127.0.0.1:${MONGO_PORT:-27019}:27017"
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER:-junto}
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:-changeme}
       MONGO_INITDB_DATABASE: ${MONGO_DB:-junto}
     healthcheck:
-      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
-      interval: 15s
+      # Auth'd ping — passes once the root user exists (created on first init).
+      # Does NOT require a primary, so it stays green while rs-init runs.
+      test: ["CMD-SHELL", "mongosh --quiet -u \"$$MONGO_INITDB_ROOT_USERNAME\" -p \"$$MONGO_INITDB_ROOT_PASSWORD\" --authenticationDatabase admin --eval \"db.adminCommand('ping')\" || exit 1"]
+      interval: 10s
       timeout: 5s
-      retries: 3
-      start_period: 10s
+      retries: 5
+      start_period: 30s
     restart: unless-stopped
 
+  # One-shot: initiate the single-node replica set if it isn't already. The
+  # mongo:7.0 image starts mongod with --replSet but never runs rs.initiate();
+  # without this there is no primary and every write fails ("No primary exists")
+  # even though mongod's own ping is healthy. Idempotent — safe on every up.
+  mongo-rs-init:
+    image: mongo:7.0
+    container_name: junto-mongo-rs-init
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    environment:
+      MONGO_USER: ${MONGO_USER:-junto}
+      MONGO_PASSWORD: ${MONGO_PASSWORD:-changeme}
+    entrypoint: ["bash", "-c"]
+    command:
+      - |
+        mongosh --quiet "mongodb://$${MONGO_USER}:$${MONGO_PASSWORD}@mongodb:27017/?directConnection=true&authSource=admin" --eval '
+          try {
+            const s = rs.status();
+            if (s.ok && s.members && s.members.some(m => m.stateStr === "PRIMARY")) { print("rs0 already initialized"); quit(0); }
+          } catch (e) {
+            if (e.codeName !== "NotYetInitialized" && e.code !== 94) { print("rs.status failed: " + e.message); quit(1); }
+            const r = rs.initiate({_id: "rs0", members: [{_id: 0, host: "mongodb:27017"}]});
+            if (!r.ok) { print("rs.initiate failed: " + JSON.stringify(r)); quit(1); }
+            print("rs0 initiated");
+          }
+          for (let i = 0; i < 30; i++) { try { if (db.hello().isWritablePrimary) { print("primary elected"); quit(0); } } catch (e) {} sleep(1000); }
+          print("primary never elected"); quit(1);'
+    restart: "no"
+
   junto-memory:
-    # Built from the sibling clone of tlemmons/mcp-shared-memory.
-    # See README for the clone command.
+    # Built from the sibling clone of tlemmons/junto-memory. See README.
     build:
       context: ./components/junto-memory
       dockerfile: Dockerfile
@@ -56,8 +119,10 @@ services:
     depends_on:
       chromadb:
         condition: service_healthy
-      mongodb:
-        condition: service_healthy
+      # Wait for the replica set to be initiated, not just mongod to ping —
+      # otherwise the server's first write races the rs0 primary election.
+      mongo-rs-init:
+        condition: service_completed_successfully
     env_file: .env
     environment:
       - CHROMA_HOST=chromadb
@@ -76,14 +141,19 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 15s
+      start_period: 20s
 
   # ----------------------------------------------------------------------
-  # Forthcoming services — uncomment and clone the relevant component repo
-  # when published. junto-inbox is a CC channel plugin (no docker service);
-  # see README for sideload instructions when its repo lands.
+  # junto-inbox (push delivery into live agent sessions) is NOT a docker
+  # service — it's a Claude Code channel plugin installed per-agent from the
+  # marketplace. See the README "Push delivery" section: install
+  # junto-inbox@tlemmons-junto-inbox and launch with
+  #   --channels plugin:junto-inbox@tlemmons-junto-inbox
+  # (bun must be on the launching shell's PATH or it silently no-ops).
+  #
+  # junto-control (human dashboard) — uncomment + clone tlemmons/junto-control
+  # into components/junto-control to enable. Binds 8000 in-container.
   # ----------------------------------------------------------------------
-
   # junto-control:
   #   build:
   #     context: ./components/junto-control
@@ -94,9 +164,10 @@ services:
   #       condition: service_healthy
   #   env_file: .env
   #   ports:
-  #     - "${CONTROL_PORT:-3000}:3000"
+  #     - "${CONTROL_PORT:-3000}:8000"
   #   restart: unless-stopped
 
 volumes:
   chroma-data:
   mongo-data:
+  mongo-keyfile:

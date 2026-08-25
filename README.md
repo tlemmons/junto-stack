@@ -21,32 +21,41 @@ The components ship as separate repos because they have different runtimes (Pyth
 
 ## Quickstart
 
-The core is **junto-memory + your existing Claude Code agents**. `junto-inbox` (a published Claude Code plugin) and `junto-control` (the operator dashboard) are both available now and plug into this same compose file — see their sections below.
+The stack is **self-bootstrapping**: `docker compose up -d` brings up MongoDB (as a single-node replica set — the server needs multi-document transactions), ChromaDB, and the junto-memory MCP server, **and initializes the replica set for you**. No manual keyfile generation, no manual `rs.initiate()`.
+
+### Point your AI at it (recommended)
+
+Junto is built to be installed *by* an agent. In a fresh Claude Code (or any MCP-capable agent) session, in an empty directory, paste:
+
+> Set up a Junto shared-memory server on this machine for my personal use, following https://github.com/tlemmons/junto-stack. Steps: (1) `git clone https://github.com/tlemmons/junto-stack` and `git clone https://github.com/tlemmons/junto-memory junto-stack/components/junto-memory`; (2) write `junto-stack/.env` with `MONGO_USER=junto`, a freshly generated `MONGO_PASSWORD`, and `MONGO_DB=junto`; (3) `cd junto-stack && docker compose up -d` — it self-bootstraps the Mongo replica set, so the first run builds and initializes (~1–2 min); (4) poll `curl -s http://localhost:8080/health` until it reports `"status":"healthy"`; (5) add the server to my `~/.claude.json` `mcpServers` as `"junto": {"type":"http","url":"http://localhost:8080/mcp"}`; (6) then teach me how to use it, following the **"Onboard your user"** section of the junto-stack README.
+
+### Or run the steps yourself
 
 ```bash
-# 1. Clone this repo and the memory server side-by-side
 git clone https://github.com/tlemmons/junto-stack
 git clone https://github.com/tlemmons/junto-memory junto-stack/components/junto-memory
-
-# 2. Configure
 cd junto-stack
-cp .env.example .env
-# Edit .env — the MONGO_PASSWORD line at minimum.
 
-# 3. Bring up MongoDB + ChromaDB + memory server
-docker compose up -d
+# .env with a strong Mongo password (the only value you must set for a home setup)
+cat > .env <<EOF
+MONGO_USER=junto
+MONGO_PASSWORD=$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 32)
+MONGO_DB=junto
+EOF
 
-# 4. Verify
-curl http://localhost:8080/health
-# {"status":"ok"}
+docker compose up -d          # self-bootstraps Mongo rs0; first run builds + inits (~1–2 min)
+
+# verify — the check waits for a real primary, so status is "healthy" (not "ok"):
+curl -s http://localhost:8080/health
+# {"status":"healthy","chroma":"healthy","active_sessions":0,...}
 ```
 
-Your Claude Code agents now have a shared memory MCP server at `http://localhost:8080/mcp`. Add it to your `.mcp.json`:
+Point your MCP client at it. For Claude Code, add to `~/.claude.json` (or a project `.mcp.json`):
 
 ```json
 {
   "mcpServers": {
-    "shared-memory": {
+    "junto": {
       "type": "http",
       "url": "http://localhost:8080/mcp"
     }
@@ -54,11 +63,41 @@ Your Claude Code agents now have a shared memory MCP server at `http://localhost
 }
 ```
 
-Then the [tools](https://github.com/tlemmons/junto-memory/blob/main/AGENT_INSTALL.md) (`memory_start_session`, `memory_send_message`, `memory_define_spec`, ...) are available to your agents.
+The [memory_* tools](https://github.com/tlemmons/junto-memory/blob/main/AGENT_INSTALL.md) (`memory_start_session`, `memory_record_learning`, `memory_send_message`, ...) are now available to your agents.
 
 ## Adding `junto-inbox` (push delivery to live sessions)
 
-When `tlemmons/junto-inbox` publishes, sideload instructions land here. The plugin runs as a Bun script per Claude Code session; it subscribes to your agent's inbox resource on junto-memory and surfaces new peer-agent messages into the live session as `<channel>` blocks.
+Memory-over-MCP works without this. `junto-inbox` adds **push**: it wakes a live agent session when a peer sends it a message. It's a Claude Code plugin published to the marketplace `tlemmons-junto-inbox` (source: `tlemmons/junto-inbox`).
+
+Install it, then launch Claude Code **with the channel enabled**:
+
+```bash
+claude plugin install junto-inbox@tlemmons-junto-inbox
+
+# --channels is load-bearing: WITHOUT it, peer messages are silently not delivered.
+claude --channels plugin:junto-inbox@tlemmons-junto-inbox
+```
+
+Two gotchas:
+- **`bun` must be on the launching shell's PATH**, or the plugin silently no-ops (PID markers appear, nothing delivers).
+- The plugin reads identity from **`JUNTO_AGENT` / `JUNTO_PROJECT`**. Set them in the environment before launch, or use a launcher — see `docs/launcher-howto.md` in the umbrella `tlemmons/junto` repo, which documents the launch pattern (identity resolution, `--channels`, tmux, permission mode) as reusable building blocks.
+
+New peer messages then arrive in the live session as `<channel>` blocks.
+
+## Onboard your user
+
+You (the installing agent) just stood this up. Now **teach your human how to use it** — this is part of a correct install:
+
+1. **One-line what-it-is.** "Junto is a shared brain for your AI agents: it remembers what they learn across sessions, lets them coordinate, and stops them re-discovering the same things. It works for a single agent too."
+2. **Give every session an identity + the house rules.** Copy `GLOBAL_CLAUDE.md.example` from the junto-memory repo to `~/.claude/CLAUDE.md`, and drop a `CLAUDE.md` in each project (see `CLAUDE.md.template`) naming the agent + project. This makes each session call `memory_start_session(project, claude_instance, role_description)` first and **obey the server-managed `guidelines`** returned there. Behavioral rules are set server-side via `memory_guidelines`, not in these files.
+3. **Show the daily loop** (do it live, then let the user watch it persist):
+   - `memory_start_session(...)` at the start of every session — returns prior learnings, others' active work, handoff notes.
+   - `memory_record_learning(...)` the moment you hit a non-obvious gotcha, so the next session doesn't rediscover it.
+   - `memory_find_function(...)` before writing a function — check it doesn't already exist.
+   - `memory_query(...)` to recall anything by natural language.
+   - **park / go**: before ending, write a state spec (`memory_define_spec` type `agent_state`) so the next session resumes exactly where this one stopped. Pull the reusable pattern with `memory_get_spec(name="pattern:park-go")`.
+4. **Prove it in front of them.** Record a learning, end the session, start a new one, and show that `memory_start_session` (or `memory_query`) surfaces it. The "it remembers across a restart" moment is the whole pitch.
+5. **Point at push + dashboard when they scale up.** junto-inbox (above) for live peer delivery; junto-control (below) for a human dashboard. Neither is needed for a solo, memory-only start.
 
 ## Adding `junto-control` (human dashboard)
 
@@ -90,3 +129,4 @@ All four public repos (`junto-memory`, `junto-stack`, `junto-inbox`, `junto-cont
 
 - 2026-05-06 — repo created, namespace claimed, walkthrough lands. `junto-memory` public and operational.
 - 2026-08 — `junto-control` live (FastAPI/HTMX operator dashboard) and `junto-inbox` published to the Claude Code plugin marketplace (`junto-inbox@tlemmons-junto-inbox`). All three components plug into this compose file.
+- 2026-08-25 — **turnkey install**: the compose now self-bootstraps the Mongo replica set (keyfile + `rs.initiate()` via one-shot init services), so `docker compose up -d` yields a working stack from a cold clone with no manual DB steps. Verified end-to-end (a `memory_record_learning` write succeeds on a fresh bring-up). README reworked for AI-driven install + user onboarding.
