@@ -27,7 +27,7 @@ The stack is **self-bootstrapping**: `docker compose up -d` brings up MongoDB (a
 
 Junto is built to be installed *by* an agent. In a fresh Claude Code (or any MCP-capable agent) session, in an empty directory, paste:
 
-> Set up a Junto shared-memory server on this machine for my personal use, following https://github.com/tlemmons/junto-stack. Steps: (1) `git clone https://github.com/tlemmons/junto-stack` and `git clone https://github.com/tlemmons/junto-memory junto-stack/components/junto-memory`; (2) write `junto-stack/.env` with `MONGO_USER=junto`, a freshly generated `MONGO_PASSWORD`, and `MONGO_DB=junto`; (3) `cd junto-stack && docker compose up -d` — it self-bootstraps the Mongo replica set, so the first run builds and initializes (~1–2 min); (4) poll `curl -s http://localhost:8080/health` until it reports `"status":"healthy"`; (5) add the server to my `~/.claude.json` `mcpServers` as `"junto": {"type":"http","url":"http://localhost:8080/mcp"}`; (6) then teach me how to use it, following the **"Onboard your user"** section of the junto-stack README.
+> Set up a Junto shared-memory server on this machine for my personal use, following https://github.com/tlemmons/junto-stack. Steps: **(0)** verify `docker`, `docker compose` (v2), and `git` are installed and the Docker daemon is running — stop and tell me if any is missing; **(1)** `git clone https://github.com/tlemmons/junto-stack` and `git clone https://github.com/tlemmons/junto-memory junto-stack/components/junto-memory`; **(2)** write `junto-stack/.env` with `MONGO_USER=junto`, a freshly generated `MONGO_PASSWORD`, and `MONGO_DB=junto`; **(3)** `cd junto-stack && docker compose up -d` — it self-bootstraps the Mongo replica set, so the first run builds and initializes (~1–2 min); **(4)** poll `curl -s http://localhost:8080/health` until `"status":"healthy"` (which now means Chroma up **and** Mongo has a writable primary), **then prove writes work**: `memory_start_session` + `memory_record_learning` + read it back — the *first* tool call can take ~10–20 s while the embedding model warms, so retry once if it times out; **(5)** add the server to my `~/.claude.json` `mcpServers` as `"junto": {"type":"http","url":"http://localhost:8080/mcp"}`; **(6)** then teach me how to use it, following the **"Onboard your user"** section of the junto-stack README. The write in step 4 — not the health check — is the real proof the stack works.
 
 ### Or run the steps yourself
 
@@ -45,10 +45,12 @@ EOF
 
 docker compose up -d          # self-bootstraps Mongo rs0; first run builds + inits (~1–2 min)
 
-# verify — the check waits for a real primary, so status is "healthy" (not "ok"):
+# verify — "healthy" means Chroma up AND Mongo has a writable primary (not "ok"):
 curl -s http://localhost:8080/health
-# {"status":"healthy","chroma":"healthy","active_sessions":0,...}
+# {"status":"healthy","chroma":"healthy","mongo":"healthy","active_sessions":0,...}
 ```
+
+`/health` green is a good gate, but the **definitive** proof is a write: from an MCP client, `memory_start_session` then `memory_record_learning`, then read it back with `memory_query`. (The first tool call may take ~10–20 s while the embedding model warms — retry once if it times out.)
 
 Point your MCP client at it. For Claude Code, add to `~/.claude.json` (or a project `.mcp.json`):
 
