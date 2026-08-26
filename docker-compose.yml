@@ -14,8 +14,10 @@
 services:
   chromadb:
     # Chroma 1.x is required (0.6.x breaks the SQLite schema). Match the tag the
-    # upstream junto-memory repo pins; bump in lockstep when it bumps.
-    image: chromadb/chroma:1.2.4
+    # upstream junto-memory repo pins; bump in lockstep when it bumps. Pinned by
+    # tag+digest (matching junto-memory's canonical compose) so an upstream
+    # retag of 1.2.4 can't silently change the image an adopter pulls.
+    image: chromadb/chroma:1.2.4@sha256:70c20dbcb64edbfad111a87149e7828348510246d1bb67c727f6aea926d3db7a
     container_name: junto-chromadb
     volumes:
       - chroma-data:/data

@@ -6,6 +6,9 @@ Junto lets multiple Claude Code (and other LLM) agents share state, message each
 
 This repo (`junto-stack`) is the **adopter entry point**. One git clone, one `docker-compose up`, working stack on your machine.
 
+> [!IMPORTANT]
+> **This is meant to be set up by an AI agent, not installed by hand.** Junto exists to coordinate fleets of coding agents, so the setup is written for one of those agents to read and run — point a fresh Claude Code (or any MCP-capable) session at this repo and let it drive (see **Point your AI at it** below). The shell commands here are provided for transparency and for the agent to execute exactly; they are **not** a hand-tuned human tutorial. You stay in control — the agent stops for every real decision. If handing setup to an agent isn't something you'd want to do, this probably isn't the tool for you.
+
 ## What's in the system
 
 | Component | Repo | Role |
